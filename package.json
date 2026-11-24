@@ -1,0 +1,22 @@
+{
+  "name": "play-billing-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node --max-old-space-size=192 src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/rate-limit": "^10.1.1",
+    "better-sqlite3": "^11.5.0",
+    "fastify": "^5.1.0",
+    "google-auth-library": "^9.15.0",
+    "jose": "^5.10.0",
+    "lru-cache": "^11.0.2",
+    "mysql2": "^3.11.5"
+  }
+}
