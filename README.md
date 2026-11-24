@@ -52,7 +52,7 @@ npm test
 - Không polling Google. Chỉ gọi Google khi `verify`, khi có RTDN, và job `reconcile` (6 giờ/lần, tối đa 50 dòng, chỉ dòng có khả năng lỗi thời).
 - `verify` lặp lại cùng token trong 30 giây trả từ DB, không gọi Google. Các request đồng thời cùng token được gộp thành một (single-flight).
 - `/me/status`: LRU trong RAM (tối đa 20k user, TTL 10 phút, cache cả kết quả "không có gói" 60 giây) + ETag/304 + `Cache-Control: max-age` không vượt quá thời điểm hết hạn.
-- Không dùng thư viện `googleapis` (nặng khoảng 100 MB RAM): gọi REST trực tiếp qua `google-auth-library`.
+- Xác thực Google Play bằng thư viện chính thức `googleapis`; `google-auth-library` vẫn được dùng để xác thực OIDC của Pub/Sub RTDN.
 - SQLite WAL, một dòng nhỏ cho mỗi purchase token, 2 index. Heap giới hạn 192 MB.
 - Token không cần DB, kiểm tra bằng giải mã trong RAM.
 

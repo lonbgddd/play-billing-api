@@ -42,10 +42,10 @@ export function createService({ cfg, db, cache, google, log = console }) {
     const g = kind === 'sub' ? await google.getSubscription(token) : await google.getProduct(productId, token);
     if (kind === 'inapp') g.expiresAt = cfg.lifetimeProducts.has(productId) ? NEVER : 0;
 
-    if (userId && g.accountId && g.accountId !== userId) throw new HttpError(403, 'purchase belongs to another account');
+    if (userId && g.accountId && g.accountId !== userId) throw new HttpError(403, 'Purchase belongs to another account');
     const existing = await q.byToken.get(token);
     if (userId && existing?.user_id && existing.user_id !== userId) {
-      throw new HttpError(409, 'purchase already linked to another user');
+      throw new HttpError(409, 'Purchase is already linked to another user');
     }
 
     let acked = g.acked;
@@ -89,9 +89,9 @@ export function createService({ cfg, db, cache, google, log = console }) {
   return {
     /** POST /v1/purchases/verify */
     async verify(userId, { purchaseToken, productId, kind = 'sub' }) {
-      if (!purchaseToken || purchaseToken.length > 2048) throw new HttpError(400, 'invalid purchaseToken');
-      if (kind !== 'sub' && kind !== 'inapp') throw new HttpError(400, 'invalid kind');
-      if (kind === 'inapp' && !productId) throw new HttpError(400, 'productId required for inapp');
+      if (!purchaseToken || purchaseToken.length > 2048) throw new HttpError(400, 'Invalid purchase token');
+      if (kind !== 'sub' && kind !== 'inapp') throw new HttpError(400, 'Invalid purchase type');
+      if (kind === 'inapp' && !productId) throw new HttpError(400, 'Product ID is required for a one-time purchase');
 
       // throttle: same user re-verifying the same token -> answer from DB, no Google call
       const known = await q.byToken.get(purchaseToken);
@@ -105,7 +105,7 @@ export function createService({ cfg, db, cache, google, log = console }) {
         return toStatus(row);
       } catch (e) {
         if (e instanceof GoogleError) {
-          throw new HttpError(e.permanent ? 422 : 502, e.permanent ? 'purchase not valid' : 'google unavailable');
+          throw new HttpError(e.permanent ? 422 : 502, e.permanent ? 'The Google Play purchase token is invalid or no longer available' : 'Google Play is temporarily unavailable');
         }
         throw e;
       }
