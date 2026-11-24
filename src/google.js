@@ -18,9 +18,24 @@ export class GoogleError extends Error {
  * Credentials come from GOOGLE_APPLICATION_CREDENTIALS (service account JSON).
  */
 export function createGoogleClient({ packageName }) {
-  const credentials = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
-    ? JSON.parse(Buffer.from(process.env.GOOGLE_SERVICE_ACCOUNT_JSON, 'base64').toString('utf8'))
-    : undefined;
+  let credentials;
+  const rawCredentials = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawCredentials) {
+    try {
+      // Accept either the JSON document itself or a base64-encoded document.
+      const json = rawCredentials.startsWith('{')
+        ? rawCredentials
+        : Buffer.from(rawCredentials.replace(/\s/g, ''), 'base64').toString('utf8');
+      credentials = JSON.parse(json);
+      if (credentials.type !== 'service_account' || !credentials.client_email || !credentials.private_key) {
+        throw new Error('missing service-account fields');
+      }
+    } catch (e) {
+      throw new Error(
+        `Invalid GOOGLE_SERVICE_ACCOUNT_JSON: set the complete service-account JSON or its base64 value (${e.message})`,
+      );
+    }
+  }
   const auth = new GoogleAuth({
     scopes: ['https://www.googleapis.com/auth/androidpublisher'],
     ...(credentials ? { credentials } : {}),
