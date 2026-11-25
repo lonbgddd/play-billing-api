@@ -117,6 +117,29 @@ test('google outage -> 502, invalid token -> 422, no auth -> 401', async () => {
   assert.equal(r.statusCode, 401);
 });
 
+test('verification preserves Google failure diagnostics without exposing them to clients', async () => {
+  for (const status of [401, 403, 429, 503]) {
+    const cause = new GoogleError(status, 'upstream diagnostic');
+    const { service, app, tok, db } = await setup({ fail: cause });
+    try {
+      await assert.rejects(service.verify('u1', { purchaseToken: 'T' }), (err) => {
+        assert.equal(err.status, 502);
+        assert.equal(err.cause, cause);
+        assert.equal(err.cause.status, status);
+        assert.match(err.message, status === 401 || status === 403 ? /authentication or permissions/ : /temporarily unavailable/);
+        return true;
+      });
+      const response = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers: auth(await tok('u1')), payload: { purchaseToken: 'T' } });
+      assert.equal(response.statusCode, 502);
+      assert.deepEqual(response.json(), { error: 'internal_error' });
+      assert.equal(await db.q.byToken.get('T'), undefined);
+    } finally {
+      await app.close();
+      db.db.close();
+    }
+  }
+});
+
 test('lifetime one-time product', async () => {
   const { app, tok } = await setup();
   const h = auth(await tok('u1'));

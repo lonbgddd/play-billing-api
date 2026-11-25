@@ -26,7 +26,7 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
 
   app.setErrorHandler((err, _req, reply) => {
     const status = err instanceof HttpError ? err.status : err.statusCode || 500;
-    if (status >= 500) app.log.error(err);
+    if (status >= 500) app.log.error({ err, upstreamStatus: err.cause?.status });
     reply.code(status).send({ error: status >= 500 ? 'internal_error' : err.message });
   });
 

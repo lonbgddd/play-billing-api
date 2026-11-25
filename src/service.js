@@ -6,8 +6,8 @@ const ENTITLED = new Set(['ACTIVE', 'CANCELED', 'GRACE']);
 const NONE = Object.freeze({ row: null });
 
 export class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
+  constructor(status, message, options) {
+    super(message, options);
     this.status = status;
   }
 }
@@ -105,7 +105,12 @@ export function createService({ cfg, db, cache, google, log = console }) {
         return toStatus(row);
       } catch (e) {
         if (e instanceof GoogleError) {
-          throw new HttpError(e.permanent ? 422 : 502, e.permanent ? 'The Google Play purchase token is invalid or no longer available' : 'Google Play is temporarily unavailable');
+          const message = e.permanent
+            ? 'The Google Play purchase token is invalid or no longer available'
+            : e.status === 401 || e.status === 403
+              ? 'Google Play authentication or permissions failed'
+              : 'Google Play is temporarily unavailable';
+          throw new HttpError(e.permanent ? 422 : 502, message, { cause: e });
         }
         throw e;
       }

@@ -29,7 +29,7 @@ export function createGoogleClient({ packageName }) {
 
   async function call(operation) {
     try { return (await operation()).data; } catch (e) {
-      const status = e.code ?? e.response?.status ?? 502;
+      const status = e.response?.status ?? e.code ?? 502;
       const message = e.errors?.[0]?.message || e.response?.data?.error?.message || e.message;
       throw new GoogleError(status, `Google Play API request failed: ${message}`);
     }
