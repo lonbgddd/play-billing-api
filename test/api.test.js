@@ -131,7 +131,8 @@ test('verification preserves Google failure diagnostics without exposing them to
       });
       const response = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers: auth(await tok('u1')), payload: { purchaseToken: 'T' } });
       assert.equal(response.statusCode, 502);
-      assert.deepEqual(response.json(), { error: 'internal_error' });
+      assert.match(response.json().error, status === 401 || status === 403 ? /authentication or permissions/ : /temporarily unavailable/);
+      assert.ok(!response.body.includes('upstream diagnostic'));
       assert.equal(await db.q.byToken.get('T'), undefined);
     } finally {
       await app.close();
@@ -194,4 +195,53 @@ test('expired / tampered / foreign tokens are rejected, bad deviceId is 400', as
 
   r = await app.inject({ method: 'POST', url: '/v1/auth/device', payload: { deviceId: 'x y' } });
   assert.equal(r.statusCode, 400);
+});
+
+test('Flutter local verification JSON is accepted and Google determines entitlement', async () => {
+  const { app, tok, calls, google, db } = await setup();
+  try {
+    const headers = auth(await tok('u1'));
+    const productId = JSON.stringify({ packageName: cfg.packageName, productId: 'pro_month', purchaseToken: 'T1', orderId: 'GPA.' + '1'.repeat(250), purchaseState: 0 });
+    const payload = { purchaseToken: 'T1', productId, kind: 'sub' };
+    const response = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers, payload });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().productId, 'pro_month');
+    assert.equal(response.json().entitled, true);
+    assert.equal(calls.get, 1);
+    assert.equal(calls.ack, 1);
+    assert.equal((await app.inject({ method: 'GET', url: '/v1/me/status', headers })).json().entitled, true);
+    google.set({ state: 'EXPIRED', expiresAt: Date.now() - 1000 });
+    const expired = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers, payload: { ...payload, purchaseToken: 'T2', productId: productId.replace('T1', 'T2') } });
+    assert.equal(expired.json().entitled, false);
+  } finally { await app.close(); db.db.close(); }
+});
+
+test('malformed and mismatched local verification data cannot grant access', async () => {
+  const cases = [
+    '{broken',
+    JSON.stringify({ productId: 'pro_month', packageName: 'wrong.package' }),
+    JSON.stringify({ productId: 'pro_month', purchaseToken: 'other' }),
+    JSON.stringify({ productId: 'pro_month', token: 'other' }),
+    JSON.stringify({ purchaseToken: 'T1' }),
+    JSON.stringify({ productId: 'wrong_product' }),
+  ];
+  for (const productId of cases) {
+    const { app, tok, db, calls } = await setup();
+    try {
+      const r = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers: auth(await tok('u1')), payload: { purchaseToken: 'T1', productId } });
+      assert.equal(r.statusCode, 400, productId);
+      assert.equal(calls.ack, 0);
+      assert.equal(await db.q.byToken.get('T1'), undefined);
+    } finally { await app.close(); db.db.close(); }
+  }
+});
+
+test('cached verification still rejects a different product', async () => {
+  const { app, tok, db } = await setup();
+  try {
+    const headers = auth(await tok('u1'));
+    await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers, payload: { purchaseToken: 'T1', productId: 'pro_month' } });
+    const r = await app.inject({ method: 'POST', url: '/v1/purchases/verify', headers, payload: { purchaseToken: 'T1', productId: 'different' } });
+    assert.equal(r.statusCode, 400);
+  } finally { await app.close(); db.db.close(); }
 });

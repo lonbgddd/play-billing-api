@@ -27,7 +27,7 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
   app.setErrorHandler((err, _req, reply) => {
     const status = err instanceof HttpError ? err.status : err.statusCode || 500;
     if (status >= 500) app.log.error({ err, upstreamStatus: err.cause?.status });
-    reply.code(status).send({ error: status >= 500 ? 'internal_error' : err.message });
+    reply.code(status).send({ error: status >= 500 && !(err instanceof HttpError) ? 'internal_error' : err.message });
   });
 
   // Bearer <accessToken>  ->  req.userId   (decrypted from the token, no DB / no cache lookup)
@@ -84,7 +84,7 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
           required: ['purchaseToken'],
           properties: {
             purchaseToken: { type: 'string', maxLength: 2048 },
-            productId: { type: 'string', maxLength: 200 },
+            productId: { type: 'string', maxLength: 12000 },
             kind: { enum: ['sub', 'inapp'] },
           },
         },

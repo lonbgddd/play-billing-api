@@ -28,6 +28,29 @@ export function toStatus(row, now = Date.now()) {
   };
 }
 
+// Flutter Android localVerificationData is the original purchase JSON, not a SKU.
+// Treat it only as a consistency check; entitlement always comes from Google.
+function normalizeProductId(value, purchaseToken, packageName) {
+  if (value == null) return undefined;
+  let productId = value.trim();
+  if (productId.startsWith('{')) {
+    let receipt;
+    try { receipt = JSON.parse(productId); }
+    catch { throw new HttpError(400, 'Invalid local verification JSON'); }
+    if (receipt.packageName && receipt.packageName !== packageName) {
+      throw new HttpError(400, 'Purchase package does not match server PACKAGE_NAME');
+    }
+    for (const token of [receipt.purchaseToken, receipt.token]) {
+      if (token != null && token !== purchaseToken) throw new HttpError(400, 'Purchase token does not match local verification data');
+    }
+    productId = receipt.productId;
+  }
+  if (typeof productId !== 'string' || !productId.trim() || productId.length > 200) {
+    throw new HttpError(400, 'Invalid product ID in verification data');
+  }
+  return productId.trim();
+}
+
 export function createService({ cfg, db, cache, google, log = console }) {
   const { q } = db;
   const userKey = (id) => `u:${id}`;
@@ -40,6 +63,7 @@ export function createService({ cfg, db, cache, google, log = console }) {
   /** Pull the truth from Google, store it, ack it, drop the user's cache entry. */
   async function refresh(token, { kind, productId, userId }) {
     const g = kind === 'sub' ? await google.getSubscription(token) : await google.getProduct(productId, token);
+    if (productId && g.productId !== productId) throw new HttpError(400, 'Purchase product does not match Google Play');
     if (kind === 'inapp') g.expiresAt = cfg.lifetimeProducts.has(productId) ? NEVER : 0;
 
     if (userId && g.accountId && g.accountId !== userId) throw new HttpError(403, 'Purchase belongs to another account');
@@ -93,8 +117,13 @@ export function createService({ cfg, db, cache, google, log = console }) {
       if (kind !== 'sub' && kind !== 'inapp') throw new HttpError(400, 'Invalid purchase type');
       if (kind === 'inapp' && !productId) throw new HttpError(400, 'Product ID is required for a one-time purchase');
 
+      productId = normalizeProductId(productId, purchaseToken, cfg.packageName);
+
       // throttle: same user re-verifying the same token -> answer from DB, no Google call
       const known = await q.byToken.get(purchaseToken);
+      if (known && (known.kind !== kind || (productId && known.product_id !== productId))) {
+        throw new HttpError(400, 'Purchase product or type does not match verified purchase');
+      }
       if (known && known.user_id === userId && known.state !== 'PENDING'
           && Date.now() - known.checked_at < cfg.verifyThrottleMs) {
         return toStatus(known);
@@ -102,6 +131,8 @@ export function createService({ cfg, db, cache, google, log = console }) {
 
       try {
         const row = await cache.once(`v:${purchaseToken}`, () => refresh(purchaseToken, { kind, productId, userId }));
+        if (row.user_id !== userId) throw new HttpError(409, 'Purchase is already linked to another user');
+        if (row.kind !== kind || (productId && row.product_id !== productId)) throw new HttpError(400, 'Purchase product or type does not match verified purchase');
         return toStatus(row);
       } catch (e) {
         if (e instanceof GoogleError) {

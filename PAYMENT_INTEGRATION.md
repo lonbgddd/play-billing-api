@@ -123,7 +123,7 @@ App Android cần dùng thư viện Google Play Billing phù hợp với project
 5. Gọi `launchBillingFlow()`.
 6. Trong `PurchasesUpdatedListener`, lấy `purchaseToken` từ `Purchase`.
 
-Không gửi giá, chữ ký hoặc toàn bộ object `Purchase` lên backend. Backend chỉ cần purchase token và product ID khi là in-app product.
+Backend xác thực bằng purchase token với Google Play. Với Flutter Android, trường `productId` cũng chấp nhận chuỗi JSON `purchase.verificationData.localVerificationData`; đây chỉ là dữ liệu đối chiếu, không phải bằng chứng cấp quyền.
 
 ## 5. Xác thực subscription
 
@@ -141,6 +141,23 @@ Content-Type: application/json
   "kind": "sub"
 }
 ```
+
+### Payload Flutter Android (VaultVid)
+
+```dart
+{
+  'productId': purchase.verificationData.localVerificationData,
+  'purchaseToken': purchase.verificationData.serverVerificationData,
+  'kind': 'sub',
+}
+```
+
+Server đọc SKU từ JSON, đối chiếu token/package rồi xác thực với Google Play.
+`PACKAGE_NAME` trên server phải là `com.proxgame.tool.video_download` (không phải SKU
+`com.proxgame.vaultvid.weekly`). `productId` dạng SKU thông thường và request subscription
+cũ chỉ có token vẫn được hỗ trợ. Triển khai server mới trước khi phát hành app mới.
+Lỗi quyền Google trả `502` kèm `Google Play authentication or permissions failed`;
+cần kiểm tra service account và quyền truy cập ứng dụng trong Play Console.
 
 ### Response thành công
 
