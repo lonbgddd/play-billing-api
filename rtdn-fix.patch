@@ -1,0 +1,124 @@
+diff -ruN '--exclude=node_modules' '--exclude=.git' '--exclude=data' play-billing-api/src/app.js pb_patched/src/app.js
+--- play-billing-api/src/app.js	2026-12-21 10:29:24.275638868 +0700
++++ pb_patched/src/app.js	2026-12-21 12:02:44.791100689 +0700
+@@ -24,6 +24,34 @@
+   const app = Fastify({ logger, bodyLimit: 16 * 1024, trustProxy: true });
+   app.register(rateLimit, { global: false });
+ 
++  // DEBUG_HTTP=1: log what clients / Pub/Sub send and what we answer (secrets masked)
++  if (process.env.DEBUG_HTTP === '1') {
++    const mask = (s) => (typeof s === 'string' && s.length > 12 ? `${s.slice(0, 6)}...${s.slice(-4)}` : s);
++    app.addHook('preHandler', async (req) => {
++      if (req.url === '/healthz') return;
++      const body = req.body && typeof req.body === 'object' ? { ...req.body } : req.body;
++      if (body?.purchaseToken) body.purchaseToken = mask(body.purchaseToken);
++      let rtdn;
++      if (body?.message?.data) {
++        try {
++          rtdn = JSON.parse(Buffer.from(body.message.data, 'base64').toString('utf8'));
++          const n = rtdn?.subscriptionNotification || rtdn?.oneTimeProductNotification || rtdn?.voidedPurchaseNotification;
++          if (n?.purchaseToken) n.purchaseToken = mask(n.purchaseToken);
++        } catch { rtdn = 'undecodable'; }
++        body.message = { ...body.message, data: '<base64>' };
++      }
++      req.log.info({ dbg: 'in', method: req.method, url: req.url, ip: req.ip, auth: mask(req.headers.authorization), body, rtdn }, 'DEBUG request');
++    });
++    app.addHook('onSend', async (req, reply, payload) => {
++      if (req.url === '/healthz') return payload;
++      const out = typeof payload === 'string'
++        ? payload.replace(/("(?:accessToken|purchaseToken)":")([^"]{6})[^"]*([^"]{4})"/g, '$1$2...$3"').slice(0, 2000)
++        : payload ? '<non-string payload>' : '';
++      req.log.info({ dbg: 'out', url: req.url, status: reply.statusCode, body: out }, 'DEBUG response');
++      return payload;
++    });
++  }
++
+   app.setErrorHandler((err, _req, reply) => {
+     const status = err instanceof HttpError ? err.status : err.statusCode || 500;
+     if (status >= 500) app.log.error({ err, upstreamStatus: err.cause?.status });
+@@ -121,7 +149,10 @@
+ 
+   // ── Google Play Real-time developer notifications (Pub/Sub push)
+   app.post('/v1/google/rtdn', { schema: { body: { type: 'object' } } }, async (req, reply) => {
+-    if (!(await verifyPush(req.headers.authorization))) throw new HttpError(401, 'unauthorized');
++    if (!(await verifyPush(req.headers.authorization))) {
++      req.log.warn('rtdn rejected: OIDC failed (check PUBSUB_AUDIENCE / PUBSUB_SA_EMAIL)');
++      throw new HttpError(401, 'unauthorized');
++    }
+     const m = req.body?.message;
+     if (!m?.data) throw new HttpError(400, 'bad message');
+     let payload;
+@@ -130,7 +161,9 @@
+     } catch {
+       return reply.code(204).send(); // malformed: ack, retrying will not help
+     }
+-    await service.handleNotification(payload, m.messageId);
++    const result = await service.handleNotification(payload, m.messageId);
++    const n = payload.subscriptionNotification;
++    req.log.info({ messageId: m.messageId, result, pkg: payload.packageName, type: n?.notificationType, sku: n?.subscriptionId, token: n?.purchaseToken?.slice(0, 8) }, 'rtdn handled');
+     return reply.code(204).send();
+   });
+ 
+diff -ruN '--exclude=node_modules' '--exclude=.git' '--exclude=data' play-billing-api/src/db.js pb_patched/src/db.js
+--- play-billing-api/src/db.js	2026-12-21 10:29:24.276721231 +0700
++++ pb_patched/src/db.js	2026-12-21 10:33:45.003870895 +0700
+@@ -12,4 +12,4 @@
+   if (path !== ':memory:') mkdirSync(dirname(path),{recursive:true}); const db=new Database(path); db.pragma('journal_mode = WAL'); db.pragma('busy_timeout = 5000'); db.exec(SS); return {db,q:sqliteQueries(db)};
+ }
+ function sqliteQueries(db) { return { byToken:{get:t=>db.prepare('SELECT * FROM purchases WHERE token=?').get(t)}, bestForUser:{get:u=>db.prepare(`SELECT token,product_id,kind,state,expires_at,auto_renew,updated_at FROM purchases WHERE user_id=? ORDER BY (state IN ('ACTIVE','CANCELED','GRACE')) DESC,expires_at DESC LIMIT 1`).get(u)}, upsert:{run:p=>db.prepare(`INSERT INTO purchases (token,user_id,product_id,kind,state,expires_at,auto_renew,acked,order_id,test,updated_at,checked_at) VALUES (@token,@user_id,@product_id,@kind,@state,@expires_at,@auto_renew,@acked,@order_id,@test,@now,@now) ON CONFLICT(token) DO UPDATE SET user_id=COALESCE(purchases.user_id,excluded.user_id),product_id=excluded.product_id,state=excluded.state,expires_at=excluded.expires_at,auto_renew=excluded.auto_renew,acked=excluded.acked,order_id=excluded.order_id,updated_at=CASE WHEN purchases.state!=excluded.state OR purchases.expires_at!=excluded.expires_at OR purchases.auto_renew!=excluded.auto_renew THEN excluded.updated_at ELSE purchases.updated_at END,checked_at=excluded.checked_at`).run(p)}, touch:{run:(a,t)=>db.prepare('UPDATE purchases SET checked_at=? WHERE token=?').run(a,t)}, setState:{run:(s,a,c,t)=>db.prepare('UPDATE purchases SET state=?,updated_at=?,checked_at=? WHERE token=?').run(s,a,c,t)}, stale:{all:p=>db.prepare(`SELECT token,product_id,kind,user_id FROM purchases WHERE kind='sub' AND ((state IN ('ACTIVE','CANCELED','GRACE','ON_HOLD','PAUSED','PENDING') AND expires_at < @now AND checked_at < @olderThan) OR (acked=0 AND state IN ('ACTIVE','CANCELED','GRACE') AND checked_at < @olderThan)) LIMIT @limit`).all(p)} }; }
+-function mysqlQueries(pool) { const one=async(s,p)=>(await pool.query(s,p))[0][0]; const many=async(s,p)=>(await pool.query(s,p))[0]; return { byToken:{get:t=>one('SELECT * FROM purchases WHERE token=?',[t])}, bestForUser:{get:u=>one(`SELECT token,product_id,kind,state,expires_at,auto_renew,updated_at FROM purchases WHERE user_id=? ORDER BY (state IN ('ACTIVE','CANCELED','GRACE')) DESC,expires_at DESC LIMIT 1`,[u])}, upsert:{run:p=>pool.query(`INSERT INTO purchases (token,user_id,product_id,kind,state,expires_at,auto_renew,acked,order_id,test,updated_at,checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE user_id=COALESCE(purchases.user_id,user_id),product_id=VALUES(product_id),state=VALUES(state),expires_at=VALUES(expires_at),auto_renew=VALUES(auto_renew),acked=VALUES(acked),order_id=VALUES(order_id),updated_at=IF(purchases.state<>VALUES(state) OR purchases.expires_at<>VALUES(expires_at) OR purchases.auto_renew<>VALUES(auto_renew),VALUES(updated_at),purchases.updated_at),checked_at=VALUES(checked_at)`,[p.token,p.user_id,p.product_id,p.kind,p.state,p.expires_at,p.auto_renew,p.acked,p.order_id,p.test,p.now,p.now])}, touch:{run:(a,t)=>pool.query('UPDATE purchases SET checked_at=? WHERE token=?',[a,t])}, setState:{run:(s,a,c,t)=>pool.query('UPDATE purchases SET state=?,updated_at=?,checked_at=? WHERE token=?',[s,a,c,t])}, stale:{all:p=>many(`SELECT token,product_id,kind,user_id FROM purchases WHERE kind='sub' AND ((state IN ('ACTIVE','CANCELED','GRACE','ON_HOLD','PAUSED','PENDING') AND expires_at < ? AND checked_at < ?) OR (acked=0 AND state IN ('ACTIVE','CANCELED','GRACE') AND checked_at < ?)) LIMIT ?`,[p.now,p.olderThan,p.olderThan,p.limit])} }; }
++function mysqlQueries(pool) { const one=async(s,p)=>(await pool.query(s,p))[0][0]; const many=async(s,p)=>(await pool.query(s,p))[0]; return { byToken:{get:t=>one('SELECT * FROM purchases WHERE token=?',[t])}, bestForUser:{get:u=>one(`SELECT token,product_id,kind,state,expires_at,auto_renew,updated_at FROM purchases WHERE user_id=? ORDER BY (state IN ('ACTIVE','CANCELED','GRACE')) DESC,expires_at DESC LIMIT 1`,[u])}, upsert:{run:p=>pool.query(`INSERT INTO purchases (token,user_id,product_id,kind,state,expires_at,auto_renew,acked,order_id,test,updated_at,checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE updated_at=IF(state<>VALUES(state) OR expires_at<>VALUES(expires_at) OR auto_renew<>VALUES(auto_renew),VALUES(updated_at),updated_at),user_id=COALESCE(user_id,VALUES(user_id)),product_id=VALUES(product_id),state=VALUES(state),expires_at=VALUES(expires_at),auto_renew=VALUES(auto_renew),acked=VALUES(acked),order_id=VALUES(order_id),checked_at=VALUES(checked_at)`,[p.token,p.user_id,p.product_id,p.kind,p.state,p.expires_at,p.auto_renew,p.acked,p.order_id,p.test,p.now,p.now])}, touch:{run:(a,t)=>pool.query('UPDATE purchases SET checked_at=? WHERE token=?',[a,t])}, setState:{run:(s,a,c,t)=>pool.query('UPDATE purchases SET state=?,updated_at=?,checked_at=? WHERE token=?',[s,a,c,t])}, stale:{all:p=>many(`SELECT token,product_id,kind,user_id FROM purchases WHERE kind='sub' AND ((state IN ('ACTIVE','CANCELED','GRACE','ON_HOLD','PAUSED','PENDING') AND expires_at < ? AND checked_at < ?) OR (acked=0 AND state IN ('ACTIVE','CANCELED','GRACE') AND checked_at < ?)) LIMIT ?`,[p.now,p.olderThan,p.olderThan,p.limit])} }; }
+diff -ruN '--exclude=node_modules' '--exclude=.git' '--exclude=data' play-billing-api/src/google.js pb_patched/src/google.js
+--- play-billing-api/src/google.js	2026-12-21 10:29:24.276721231 +0700
++++ pb_patched/src/google.js	2026-12-21 12:02:44.793676843 +0700
+@@ -38,6 +38,9 @@
+   return {
+     async getSubscription(token) {
+       const r = await call(() => androidPublisher.purchases.subscriptionsv2.get({ packageName, token }));
++      if (process.env.DEBUG_HTTP === '1') {
++        console.log(JSON.stringify({ dbg: 'google.subscriptionsv2.get', token: `${token.slice(0, 6)}...`, subscriptionState: r.subscriptionState, latestOrderId: r.latestOrderId, ack: r.acknowledgementState, test: r.testPurchase, linked: !!r.linkedPurchaseToken, lineItems: r.lineItems, account: r.externalAccountIdentifiers }));
++      }
+       const li = r.lineItems?.[0] ?? {};
+       const state = String(r.subscriptionState || '').replace('SUBSCRIPTION_STATE_', '');
+       return { kind: 'sub', productId: li.productId, state: state === 'IN_GRACE_PERIOD' ? 'GRACE' : state,
+diff -ruN '--exclude=node_modules' '--exclude=.git' '--exclude=data' play-billing-api/src/server.js pb_patched/src/server.js
+--- play-billing-api/src/server.js	2026-12-21 10:29:24.276721231 +0700
++++ pb_patched/src/server.js	2026-12-21 10:33:45.006498855 +0700
+@@ -12,6 +12,10 @@
+ const cache = createCache({ max: cfg.cacheMax, ttl: cfg.cacheTtlMs });
+ const google = createGoogleClient({ packageName: cfg.packageName });
+ 
++if (!cfg.pubsubAudience || !cfg.pubsubServiceAccount) {
++  console.warn('WARNING: PUBSUB_AUDIENCE / PUBSUB_SA_EMAIL is empty -> every RTDN push will be rejected with 401');
++}
++
+ let app;
+ const log = { error: (...a) => app.log.error(...a), warn: (...a) => app.log.warn(...a) };
+ const service = createService({ cfg, db, cache, google, log });
+diff -ruN '--exclude=node_modules' '--exclude=.git' '--exclude=data' play-billing-api/src/service.js pb_patched/src/service.js
+--- play-billing-api/src/service.js	2026-12-21 10:29:24.276721231 +0700
++++ pb_patched/src/service.js	2026-12-21 10:33:45.006386683 +0700
+@@ -166,7 +166,10 @@
+         seenMessages.set(messageId, Date.now());
+         if (seenMessages.size > 2000) seenMessages.delete(seenMessages.keys().next().value);
+       }
+-      if (msg.packageName !== cfg.packageName) return 'ignored';
++      if (msg.packageName !== cfg.packageName) {
++        log.warn?.({ got: msg.packageName, want: cfg.packageName }, 'rtdn ignored: packageName mismatch');
++        return 'ignored';
++      }
+       try {
+         if (msg.subscriptionNotification) {
+           await cache.once(`v:${msg.subscriptionNotification.purchaseToken}`, () =>
+@@ -184,7 +187,10 @@
+         }
+         return 'ok';
+       } catch (e) {
+-        if (e instanceof GoogleError && e.permanent) return 'ignored'; // do not make Pub/Sub retry forever
++        if (e instanceof GoogleError && e.permanent) {
++          log.warn?.({ err: e.message, status: e.status }, 'rtdn ignored: permanent Google error');
++          return 'ignored'; // do not make Pub/Sub retry forever
++        }
+         seenMessages.delete(messageId);
+         throw e;
+       }

@@ -38,6 +38,9 @@ export function createGoogleClient({ packageName }) {
   return {
     async getSubscription(token) {
       const r = await call(() => androidPublisher.purchases.subscriptionsv2.get({ packageName, token }));
+      if (process.env.DEBUG_HTTP === '1') {
+        console.log(JSON.stringify({ dbg: 'google.subscriptionsv2.get', token: `${token.slice(0, 6)}...`, subscriptionState: r.subscriptionState, latestOrderId: r.latestOrderId, ack: r.acknowledgementState, test: r.testPurchase, linked: !!r.linkedPurchaseToken, lineItems: r.lineItems, account: r.externalAccountIdentifiers }));
+      }
       const li = r.lineItems?.[0] ?? {};
       const state = String(r.subscriptionState || '').replace('SUBSCRIPTION_STATE_', '');
       return { kind: 'sub', productId: li.productId, state: state === 'IN_GRACE_PERIOD' ? 'GRACE' : state,

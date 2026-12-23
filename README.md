@@ -13,6 +13,9 @@ Node 20+, Fastify, MySQL trên Railway (SQLite vẫn được dùng khi chạy l
 
 Database MySQL được tạo tự động khi app khởi động. Railway volume không cần thiết khi dùng MySQL.
 
+## Thông báo mua hàng qua Telegram
+Trong Railway → service API → Variables, thêm `TELEGRAM_BOT_TOKEN` từ @BotFather và `TELEGRAM_CHAT_ID` của nhóm (giữ dấu âm), rồi redeploy. Bỏ trống cả hai để tắt. API gửi tin khi xác minh giao dịch Google Play mới ở trạng thái ACTIVE, gồm đơn gia hạn có mã đơn mới. Đơn test có nhãn riêng. Tin xác nhận kết quả từ Google, không xác nhận đã cộng credit. Worker gửi lại khi Telegram lỗi. Nếu Telegram đã nhận tin nhưng phản hồi bị mất, tin có thể xuất hiện hai lần.
+
 ## Chạy
 ```bash
 npm ci

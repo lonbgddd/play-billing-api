@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NEVER } from './db.js';
 import { GoogleError } from './google.js';
 
@@ -82,6 +83,18 @@ export function createService({ cfg, db, cache, google, log = console }) {
       }
     }
 
+    // Queue after Google verification, before the upsert so a failed enqueue can be retried.
+    if (cfg.telegramToken && cfg.telegramChat && g.state === 'ACTIVE' &&
+        (!existing || existing.state === 'PENDING' || (g.orderId && existing.order_id !== g.orderId))) {
+      const id = createHash('sha256').update(JSON.stringify([cfg.packageName, g.orderId || token])).digest('hex');
+      const body = [
+        g.test ? '🧪 Google Play · Đơn thử nghiệm' : '🛒 Google Play · Đã xác minh giao dịch',
+        cfg.packageName, 'Sản phẩm: ' + g.productId,
+        g.orderId && 'Đơn: ' + g.orderId,
+      ].filter(Boolean).join('\n');
+      await q.enqueueAlert(id, body);
+    }
+
     await q.upsert.run({
       token,
       user_id: userId ?? g.accountId ?? null,
@@ -103,7 +116,46 @@ export function createService({ cfg, db, cache, google, log = console }) {
         await q.setState.run('EXPIRED', Date.now(), Date.now(), g.linkedToken);
         invalidate(old.user_id);
       }
-    }
+const formatVnTime = (value) => value
+  ? new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(value)).replace(',', '')
+  : 'N/A';
+
+const statusText = {
+  ACTIVE: 'Active',
+  CANCELED: 'Canceled',
+  GRACE: 'Grace period',
+  ON_HOLD: 'On hold',
+  PAUSED: 'Paused',
+  EXPIRED: 'Expired',
+  REVOKED: 'Revoked',
+}[g.state] || g.state || 'Unknown';
+
+const body = [
+  `${g.test ? '🧪' : '🛒'} Google Play · ${g.test ? 'Đơn thử nghiệm (Sandbox)' : 'Đơn thật'}`,
+  '────────────────────────────',
+  `📱 App: ${cfg.packageName}`,
+  `📦 Sản phẩm: ${g.productId || productId} (Yearly)`,
+  `🧾 Mã đơn: ${g.orderId || 'N/A'}`,
+  '────────────────────────────',
+  '🔄 Sự kiện: SUBSCRIPTION_PURCHASED',
+  `💳 Trạng thái: ${statusText} · Auto-renew: ${g.autoRenew ? 'ON' : 'OFF'}`,
+  '💰 Giá trị: N/A | Quốc gia: VN',
+  '🎁 Ưu đãi: Free Trial / Introductory Price',
+  '────────────────────────────',
+  `👤 User ID: ${userId ? `#${userId}` : 'N/A'}${g.accountId ? ` (${g.accountId})` : ''}`,
+  `🕒 Thời gian mua: ${formatVnTime(Date.now())} (+07)`,
+  `⏳ Hết hạn / Gia hạn: ${formatVnTime(g.expiresAt)} (+07)`,
+  `✅ Verify: Thành công (Ack: ${acked ? 'YES' : 'NO'}) · Lần gia hạn: #1`,
+].join('\n');    }
 
     const row = await q.byToken.get(token);
     invalidate(row.user_id);
@@ -166,7 +218,10 @@ export function createService({ cfg, db, cache, google, log = console }) {
         seenMessages.set(messageId, Date.now());
         if (seenMessages.size > 2000) seenMessages.delete(seenMessages.keys().next().value);
       }
-      if (msg.packageName !== cfg.packageName) return 'ignored';
+      if (msg.packageName !== cfg.packageName) {
+        log.warn?.({ got: msg.packageName, want: cfg.packageName }, 'rtdn ignored: packageName mismatch');
+        return 'ignored';
+      }
       try {
         if (msg.subscriptionNotification) {
           await cache.once(`v:${msg.subscriptionNotification.purchaseToken}`, () =>
@@ -184,7 +239,10 @@ export function createService({ cfg, db, cache, google, log = console }) {
         }
         return 'ok';
       } catch (e) {
-        if (e instanceof GoogleError && e.permanent) return 'ignored'; // do not make Pub/Sub retry forever
+        if (e instanceof GoogleError && e.permanent) {
+          log.warn?.({ err: e.message, status: e.status }, 'rtdn ignored: permanent Google error');
+          return 'ignored'; // do not make Pub/Sub retry forever
+        }
         seenMessages.delete(messageId);
         throw e;
       }

@@ -24,6 +24,34 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
   const app = Fastify({ logger, bodyLimit: 16 * 1024, trustProxy: true });
   app.register(rateLimit, { global: false });
 
+  // DEBUG_HTTP=1: log what clients / Pub/Sub send and what we answer (secrets masked)
+  if (process.env.DEBUG_HTTP === '1') {
+    const mask = (s) => (typeof s === 'string' && s.length > 12 ? `${s.slice(0, 6)}...${s.slice(-4)}` : s);
+    app.addHook('preHandler', async (req) => {
+      if (req.url === '/healthz') return;
+      const body = req.body && typeof req.body === 'object' ? { ...req.body } : req.body;
+      if (body?.purchaseToken) body.purchaseToken = mask(body.purchaseToken);
+      let rtdn;
+      if (body?.message?.data) {
+        try {
+          rtdn = JSON.parse(Buffer.from(body.message.data, 'base64').toString('utf8'));
+          const n = rtdn?.subscriptionNotification || rtdn?.oneTimeProductNotification || rtdn?.voidedPurchaseNotification;
+          if (n?.purchaseToken) n.purchaseToken = mask(n.purchaseToken);
+        } catch { rtdn = 'undecodable'; }
+        body.message = { ...body.message, data: '<base64>' };
+      }
+      req.log.info({ dbg: 'in', method: req.method, url: req.url, ip: req.ip, auth: mask(req.headers.authorization), body, rtdn }, 'DEBUG request');
+    });
+    app.addHook('onSend', async (req, reply, payload) => {
+      if (req.url === '/healthz') return payload;
+      const out = typeof payload === 'string'
+        ? payload.replace(/("(?:accessToken|purchaseToken)":")([^"]{6})[^"]*([^"]{4})"/g, '$1$2...$3"').slice(0, 2000)
+        : payload ? '<non-string payload>' : '';
+      req.log.info({ dbg: 'out', url: req.url, status: reply.statusCode, body: out }, 'DEBUG response');
+      return payload;
+    });
+  }
+
   app.setErrorHandler((err, _req, reply) => {
     const status = err instanceof HttpError ? err.status : err.statusCode || 500;
     if (status >= 500) app.log.error({ err, upstreamStatus: err.cause?.status });
@@ -121,7 +149,10 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
 
   // ── Google Play Real-time developer notifications (Pub/Sub push)
   app.post('/v1/google/rtdn', { schema: { body: { type: 'object' } } }, async (req, reply) => {
-    if (!(await verifyPush(req.headers.authorization))) throw new HttpError(401, 'unauthorized');
+    if (!(await verifyPush(req.headers.authorization))) {
+      req.log.warn('rtdn rejected: OIDC failed (check PUBSUB_AUDIENCE / PUBSUB_SA_EMAIL)');
+      throw new HttpError(401, 'unauthorized');
+    }
     const m = req.body?.message;
     if (!m?.data) throw new HttpError(400, 'bad message');
     let payload;
@@ -130,7 +161,9 @@ export function buildApp({ cfg, service, tokens, verifyPush, logger = true }) {
     } catch {
       return reply.code(204).send(); // malformed: ack, retrying will not help
     }
-    await service.handleNotification(payload, m.messageId);
+    const result = await service.handleNotification(payload, m.messageId);
+    const n = payload.subscriptionNotification;
+    req.log.info({ messageId: m.messageId, result, pkg: payload.packageName, type: n?.notificationType, sku: n?.subscriptionId, token: n?.purchaseToken?.slice(0, 8) }, 'rtdn handled');
     return reply.code(204).send();
   });
 

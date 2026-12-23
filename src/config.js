@@ -17,6 +17,8 @@ export function loadConfig() {
     // Pub/Sub push auth (RTDN)
     pubsubAudience: env.PUBSUB_AUDIENCE || '',
     pubsubServiceAccount: env.PUBSUB_SA_EMAIL || '',
+    telegramToken: env.TELEGRAM_BOT_TOKEN?.trim(),
+    telegramChat: env.TELEGRAM_CHAT_ID?.trim(),
     // cache
     cacheMax: Number(env.CACHE_MAX || 20000),
     cacheTtlMs: Number(env.CACHE_TTL_SEC || 600) * 1000,
